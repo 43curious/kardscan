@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Cardscan · Contact card scanner</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button class="brand" type="button" data-view="scan" aria-label="Cardscan home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>cardscan<span class="brand-period">.</span></span>
+      </button>
+      <nav aria-label="Workspace">
+        <button type="button" class="nav-tab active" data-view="scan" aria-current="page">Scan</button>
+        <button type="button" class="nav-tab" data-view="template">Templates</button>
+        <button type="button" class="nav-tab" data-view="records">Records <span id="nav-count" class="nav-count">0</span></button>
+      </nav>
+      <a id="export" class="button button-outline export" href="/api/templates/demo/export"><span class="icon download" aria-hidden="true"></span> Export Excel</a>
+    </div>
+  </header>
+
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section id="scan-view" class="view">
+      <div class="page-heading">
+        <div>
+          <h1>Scan a card</h1>
+          <p>Capture a completed card, review the fields, and save to Excel.</p>
+        </div>
+        <button class="template-pill" type="button" data-view="template" aria-label="Change active template">
+          <span class="icon card-icon" aria-hidden="true"></span>
+          <span><small>Active template</small><strong id="active-name">Contact card example</strong></span>
+          <span class="chevron" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="scan-grid">
+        <section class="panel capture-panel" aria-labelledby="capture-heading">
+          <header class="panel-heading">
+            <div><h2 id="capture-heading">Capture</h2><p id="capture-subtitle">Use the webcam or upload a completed card.</p></div>
+            <span class="status-tag" id="capture-status"><span class="dot"></span> Camera off</span>
+          </header>
+          <div class="scan-window" id="scan-window">
+            <div class="stage-marker" id="stage-marker" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <div class="card-display" id="card-display">
+              <img id="scan-image" src="/samples/completed.png" alt="Example completed contact card">
+            </div>
+            <video id="video" playsinline muted hidden aria-label="Live view from the webcam"></video>
+            <span class="stage-meta" id="stage-meta">COMPLETED SAMPLE</span>
+            <span class="stage-type" id="stage-type">PREVIEW</span>
+            <div id="scan-busy" class="stage-overlay" hidden>
+              <span class="spinner" aria-hidden="true"></span><strong>Reading the card</strong>
+              <span>The first scan may need to download the local OCR model.</span>
+            </div>
+          </div>
+          <div class="capture-actions">
+            <button id="camera" class="button button-primary" type="button"><span class="icon camera-icon" aria-hidden="true"></span><span id="camera-label">Enable camera</span></button>
+            <button id="upload-card" class="button button-outline" type="button"><span class="icon upload" aria-hidden="true"></span> Upload card</button>
+            <button id="try-sample" class="button button-text" type="button">Scan sample</button>
+            <input id="card-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" hidden>
+          </div>
+          <div id="camera-tools" class="camera-tools" hidden>
+            <label class="auto-toggle"><input id="auto-capture" type="checkbox" checked> Auto-capture</label>
+            <button class="button button-text" id="calibrate" type="button">Set empty tray</button>
+            <button class="button button-text" id="stop-camera" type="button">Turn camera off</button>
+          </div>
+          <p class="capture-note" id="capture-note">For best results, keep the card flat with all four corners visible.</p>
+        </section>
+
+        <section class="panel review-panel" aria-labelledby="review-heading">
+          <header class="panel-heading">
+            <div><h2 id="review-heading">Review fields</h2><p id="review-description">Verify the extracted values before saving.</p></div>
+            <span class="status-tag" id="review-status">Waiting for scan</span>
+          </header>
+          <form id="review-form">
+            <div id="review-fields" class="review-fields"></div>
+            <div class="review-actions">
+              <button id="discard" class="button button-outline" type="button" disabled>Discard</button>
+              <button id="save-record" class="button button-dark" type="submit" disabled><span class="icon check-icon" aria-hidden="true"></span> Save to Excel</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <div class="workbook-strip">
+        <span class="workbook-icon" aria-hidden="true"><span class="icon grid-icon"></span></span>
+        <div><strong>Excel workbook</strong><p id="workbook-status">No records saved for this template</p></div>
+        <button class="button button-text" type="button" data-view="records">View records <span class="chevron" aria-hidden="true"></span></button>
+      </div>
+    </section>
+
+    <section id="template-view" class="view" hidden>
+      <div class="page-heading">
+        <div><h1>Templates</h1><p>Use a blank card to tell Cardscan where to read each field.</p></div>
+        <button id="import-template" class="button button-primary" type="button"><span class="icon upload" aria-hidden="true"></span> Import blank template</button>
+        <input id="template-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" hidden>
+      </div>
+
+      <div class="panel template-selector">
+        <label for="template-select">Active template</label>
+        <select id="template-select"><option value="demo">Contact card example</option></select>
+        <button id="edit-template" class="button button-outline" type="button">Edit a copy</button>
+      </div>
+
+      <div class="template-grid">
+        <section class="panel template-document" aria-labelledby="map-title">
+          <header class="panel-heading"><div><h2 id="map-title">Blank document</h2><p id="map-description">Import a straight, tightly cropped image or a single-page PDF.</p></div></header>
+          <div id="template-stage" class="template-stage">
+            <div id="template-paper" class="template-paper">
+              <img id="template-image" src="/samples/blank.png" alt="Blank reference card">
+              <div id="regions" aria-hidden="true"></div>
+            </div>
+          </div>
+        </section>
+        <section class="panel mapping-panel" aria-labelledby="mapping-heading">
+          <header class="panel-heading"><div><h2 id="mapping-heading">Field map</h2><p id="mapping-description">These labels become the Excel column headers.</p></div></header>
+          <form id="template-form">
+            <div id="template-editor" hidden>
+              <label class="template-label" for="template-name">Template name</label>
+              <input id="template-name" type="text" maxlength="100" required>
+            </div>
+            <div id="mapping-fields" class="mapping-fields"></div>
+            <details id="coordinates" hidden>
+              <summary>Set region with coordinates</summary>
+              <div id="coordinate-fields" class="coordinates">
+                <label>Left %<input type="number" min="0" max="99" step="0.1" data-coordinate="0"></label>
+                <label>Top %<input type="number" min="0" max="99" step="0.1" data-coordinate="1"></label>
+                <label>Width %<input type="number" min="0.8" max="100" step="0.1" data-coordinate="2"></label>
+                <label>Height %<input type="number" min="0.8" max="100" step="0.1" data-coordinate="3"></label>
+              </div>
+              <button id="apply-region" class="button button-outline" type="button">Apply region</button>
+            </details>
+            <div id="template-edit-actions" class="template-edit-actions" hidden>
+              <button id="add-field" class="button button-outline" type="button">+ Add field</button>
+              <button id="cancel-template" class="button button-text" type="button">Cancel</button>
+              <button id="save-template" class="button button-dark" type="submit">Save template</button>
+            </div>
+            <div id="template-ready" class="template-edit-actions">
+              <button class="button button-dark" type="button" data-view="scan">Use this template</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section id="records-view" class="view" hidden>
+      <div class="page-heading">
+        <div><h1>Records</h1><p id="records-description">Confirmed rows in the active workbook.</p></div>
+        <button class="button button-primary" type="button" data-view="scan"><span class="icon camera-icon" aria-hidden="true"></span> Scan a card</button>
+      </div>
+      <section class="panel records-panel">
+        <div id="records-empty" class="records-empty" hidden>
+          <span class="workbook-icon" aria-hidden="true"><span class="icon grid-icon"></span></span>
+          <h2>Nothing saved yet</h2><p>Scan a card and confirm its fields to add the first row.</p>
+          <button class="button button-outline" type="button" data-view="scan">Go to capture</button>
+        </div>
+        <div id="table-wrap" class="table-wrap" tabindex="0" aria-label="Saved records" hidden>
+          <table><thead id="records-head"></thead><tbody id="records-body"></tbody></table>
+        </div>
+      </section>
+    </section>
+
+    <footer><span>Cardscan prototype</span><span><span class="dot"></span> Local processing</span></footer>
+  </main>
+</body>
+</html>

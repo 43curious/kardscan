@@ -1,0 +1,756 @@
+const byId = (id) => document.getElementById(id);
+const video = byId("video");
+const templatePaper = byId("template-paper");
+const templateImage = byId("template-image");
+const coordinates = [...document.querySelectorAll("[data-coordinate]")];
+const fieldTypes = {
+  name: "Name", email: "Email", phone: "Phone", text: "Text", checkbox: "Checkbox",
+};
+const defaultFields = [
+  { label: "Full name", type: "name" },
+  { label: "Email", type: "email" },
+  { label: "Phone", type: "phone" },
+];
+
+const state = {
+  template: null, templates: [], records: { count: 0, rows: [] },
+  view: "scan", capture: null, draft: null, selected: 0, busy: false,
+  saving: false, importing: false, switching: false,
+};
+let noticeTimer;
+let drawing;
+let cameraStarting = false;
+let stream;
+let frameTimer;
+let emptyTray;
+let previousFrame;
+let trayOccupied = false;
+let stableFrames = 0;
+let emptyFrames = 0;
+const monitor = document.createElement("canvas");
+monitor.width = 64;
+monitor.height = 48;
+const monitorContext = monitor.getContext("2d", { willReadFrequently: true });
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(text, className, action) {
+  const node = element("button", className, text);
+  node.type = "button";
+  node.addEventListener("click", action);
+  return node;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const message = await response.json().catch(() => ({}));
+    throw new Error(message.error || `Request failed (${response.status}). Try again.`);
+  }
+  return response.json();
+}
+
+function templatePath(suffix = "", id = state.template.id) {
+  return `/api/templates/${id}${suffix}`;
+}
+
+function showNotice(message, error = false) {
+  const notice = byId("notice");
+  clearTimeout(noticeTimer);
+  notice.textContent = message;
+  notice.hidden = !message;
+  notice.classList.toggle("error", error);
+  if (message && !error) noticeTimer = setTimeout(() => showNotice(""), 4800);
+}
+
+function showView(view) {
+  state.view = view;
+  for (const name of ["scan", "template", "records"]) {
+    byId(`${name}-view`).hidden = name !== view;
+  }
+  for (const tab of document.querySelectorAll(".nav-tab")) {
+    const active = tab.dataset.view === view;
+    tab.classList.toggle("active", active);
+    if (active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  if (view === "template") renderTemplate();
+  if (view === "records") renderRecords();
+}
+
+function renderRecords() {
+  if (!state.template) return;
+  const { count, rows } = state.records;
+  byId("nav-count").textContent = count;
+  const description = count
+    ? `${count} ${count === 1 ? "record" : "records"} saved for this template`
+    : "No records saved for this template";
+  byId("workbook-status").textContent = description;
+  byId("records-description").textContent = rows.length < count
+    ? `Showing the latest ${rows.length} of ${count} records in ${state.template.name}.`
+    : `${state.template.name} · ${count} ${count === 1 ? "record" : "records"}`;
+  byId("records-empty").hidden = Boolean(count);
+  byId("table-wrap").hidden = !count;
+  const headings = [...state.template.fields.map((field) => field.label), "Captured at", "Source"];
+  const head = element("tr");
+  for (const heading of headings) {
+    const cell = element("th", null, heading);
+    cell.scope = "col";
+    head.append(cell);
+  }
+  byId("records-head").replaceChildren(head);
+  byId("records-body").replaceChildren(...rows.map((values) => {
+    const row = element("tr");
+    for (const [index, value] of values.entries()) {
+      const text = typeof value === "boolean" ? (value ? "Checked" : "Empty") : value || "—";
+      let shown = text;
+      if (index === headings.length - 2 && value) shown = new Date(value).toLocaleString();
+      row.append(element("td", null, shown));
+    }
+    return row;
+  }));
+}
+
+async function chooseTemplate(id) {
+  if (state.switching || state.saving || state.busy) return;
+  state.switching = true;
+  renderCapture();
+  byId("template-select").disabled = true;
+  try {
+    const [template, records] = await Promise.all([
+      api(templatePath("", id)), api(templatePath("/records", id)),
+    ]);
+    state.template = template;
+    state.records = records;
+    state.capture = null;
+    state.draft = null;
+    state.selected = 0;
+    localStorage.setItem("cardscan-template", id);
+    byId("active-name").textContent = template.name;
+    byId("export").href = templatePath("/export");
+    renderReview();
+    renderRecords();
+    renderTemplate();
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    state.switching = false;
+    renderTemplate();
+    renderCapture();
+  }
+}
+
+function renderCapture() {
+  const capture = state.capture;
+  const pending = state.busy || state.saving || state.importing || state.switching || cameraStarting;
+  const demo = state.template?.id === "demo";
+  const live = Boolean(stream) && !capture;
+  byId("scan-busy").hidden = !state.busy;
+  byId("try-sample").hidden = !demo || Boolean(stream);
+  byId("camera-tools").hidden = !stream;
+  byId("camera").disabled = pending || Boolean(capture) || !state.template;
+  byId("upload-card").disabled = pending || Boolean(capture) || !state.template;
+  byId("try-sample").disabled = pending || Boolean(capture);
+  byId("calibrate").disabled = pending || Boolean(capture);
+  byId("stop-camera").disabled = pending;
+  byId("camera-label").textContent = cameraStarting ? "Starting camera…" : stream ? "Capture card" : "Enable camera";
+  video.hidden = !live;
+  byId("card-display").hidden = live;
+  const displayedImage = byId("scan-image");
+  const imageUrl = capture?.image || (demo ? "/samples/completed.png" : state.template?.image);
+  if (imageUrl && displayedImage.getAttribute("src") !== imageUrl) displayedImage.src = imageUrl;
+  displayedImage.alt = capture ? "Aligned capture" : demo ? "Example completed contact card" : "Blank template preview";
+  byId("scan-window").classList.toggle("preview", !stream && !capture);
+  byId("stage-meta").textContent = capture ? "ALIGNED CAPTURE" : live ? "WEBCAM" : demo ? "COMPLETED SAMPLE" : "BLANK TEMPLATE";
+  byId("stage-type").textContent = live ? "LIVE" : "PREVIEW";
+  const status = byId("capture-status");
+  const statusText = capture ? "Template matched" : stream ? "Camera on" : "Camera off";
+  status.replaceChildren(element("span", "dot"), document.createTextNode(statusText));
+  status.classList.toggle("good", Boolean(stream || capture));
+  byId("capture-subtitle").textContent = capture ? capture.source : "Use the webcam or upload a completed card.";
+  let note = "For best results, keep the card flat with all four corners visible.";
+  if (stream && byId("auto-capture").checked) {
+    if (!emptyTray) note = "Remove the card and select Set empty tray to enable auto-capture.";
+    else if (trayOccupied) note = "Remove the card before inserting the next one.";
+    else note = "Auto-capture is armed. Insert a card and hold it still.";
+  }
+  byId("capture-note").textContent = note;
+}
+
+function zoomCrop(label, crop) {
+  const dialog = element("dialog");
+  dialog.setAttribute("aria-label", `Source crop for ${label}`);
+  const top = element("header");
+  top.append(element("strong", null, label), button("Close", "button button-outline", () => dialog.close()));
+  const image = element("img");
+  image.src = crop;
+  image.alt = `Captured region for ${label}`;
+  dialog.append(top, image);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function renderReview() {
+  if (!state.template) return;
+  const capture = state.capture;
+  const fieldMap = new Map(capture?.fields.map((field) => [field.id, field]));
+  const container = byId("review-fields");
+  const options = element("div", "options-box");
+  const optionSection = element("div", "field-block");
+  optionSection.append(element("div", "options-heading", "Options"), options);
+  let hasOptions = false;
+  container.replaceChildren();
+
+  for (const field of state.template.fields) {
+    const result = fieldMap.get(field.id);
+    if (field.type === "checkbox") {
+      hasOptions = true;
+      const uncertain = Boolean(result && result.value === null);
+      const chip = element("div", uncertain ? "option-check uncertain" : "option-check");
+      const input = element("input");
+      input.type = "checkbox";
+      input.id = `value-${field.id}`;
+      input.disabled = !capture;
+      input.checked = result?.value === true;
+      input.indeterminate = uncertain;
+      const label = element("label", null, field.label);
+      label.htmlFor = input.id;
+      input.addEventListener("change", () => {
+        chip.classList.remove("uncertain");
+        note.remove();
+        updateReviewStatus();
+      });
+      chip.append(input, label);
+      const note = element("span", "field-status warn", "Review");
+      if (uncertain) chip.append(note);
+      if (result) {
+        const zoom = button("⌕", "button button-text option-zoom", () => zoomCrop(field.label, result.crop));
+        zoom.setAttribute("aria-label", `View captured ${field.label} checkbox`);
+        chip.append(zoom);
+      }
+      options.append(chip);
+      continue;
+    }
+
+    const block = element("div", "field-block");
+    const input = element("input");
+    input.type = "text";
+    input.inputMode = { email: "email", phone: "tel" }[field.type] || "text";
+    input.id = `value-${field.id}`;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.disabled = !capture;
+    input.maxLength = 500;
+    input.placeholder = capture ? "Enter value" : "Awaiting capture";
+    input.value = result?.value || "";
+    const label = element("label", null, field.label);
+    label.htmlFor = input.id;
+    const line = element("div", "field-line");
+    line.append(input);
+    if (result) {
+      const review = result.status.startsWith("Review") || (result.status === "Blank" && field.type !== "text");
+      const fieldStatus = element("span", review ? "field-status warn" : "field-status", result.status);
+      label.append(fieldStatus);
+      input.addEventListener("input", () => {
+        fieldStatus.textContent = "Edited";
+        fieldStatus.classList.remove("warn");
+        updateReviewStatus();
+      });
+      const cropButton = button("", "source-crop", () => zoomCrop(field.label, result.crop));
+      cropButton.setAttribute("aria-label", `Enlarge captured ${field.label}`);
+      const crop = element("img");
+      crop.src = result.crop;
+      crop.alt = `Handwritten ${field.label}`;
+      cropButton.append(crop);
+      line.append(cropButton);
+    }
+    block.append(label, line);
+    container.append(block);
+  }
+  if (hasOptions) container.append(optionSection);
+
+  updateReviewStatus();
+  byId("discard").disabled = !capture;
+  byId("save-record").disabled = !capture;
+}
+
+function updateReviewStatus() {
+  const status = byId("review-status");
+  const hasCapture = Boolean(state.capture);
+  const needsReview = Boolean(byId("review-fields").querySelector(".field-status.warn"));
+  status.textContent = hasCapture ? (needsReview ? "Needs review" : "Ready to confirm") : "Waiting for scan";
+  status.classList.toggle("good", hasCapture && !needsReview);
+  status.classList.toggle("warn", needsReview);
+}
+
+function uploadForm(file) {
+  const data = new FormData();
+  data.set("document", file);
+  return data;
+}
+
+async function scan(data) {
+  if (state.busy || state.capture || state.importing || state.switching || !state.template) return;
+  state.busy = true;
+  showNotice("");
+  renderCapture();
+  try {
+    state.capture = await api(templatePath("/scan"), { method: "POST", body: data });
+    renderReview();
+    if (state.capture.warning) showNotice(state.capture.warning, true);
+    if (state.view === "scan") {
+      const first = byId("review-fields").querySelector("input:not(:disabled)");
+      first?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    state.busy = false;
+    renderCapture();
+  }
+}
+
+async function saveRecord(event) {
+  event.preventDefault();
+  if (!state.capture || state.saving) return;
+  const values = {};
+  for (const field of state.template.fields) {
+    const input = byId(`value-${field.id}`);
+    if (input.indeterminate) {
+      showNotice(`Review the “${field.label}” checkbox before saving. Click it to set it as checked or empty.`, true);
+      input.focus();
+      return;
+    }
+    values[field.id] = field.type === "checkbox" ? input.checked : input.value;
+  }
+  state.saving = true;
+  byId("discard").disabled = true;
+  byId("save-record").disabled = true;
+  try {
+    const saved = await api(templatePath("/records"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: state.capture.token, values }),
+    });
+    state.capture = null;
+    state.records.count = saved.count;
+    showNotice("Card saved to Excel.");
+    try {
+      state.records = await api(templatePath("/records"));
+    } catch {
+      showNotice("Card saved to Excel. Reload to refresh the records list.");
+    }
+    renderRecords();
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    state.saving = false;
+    renderReview();
+    renderCapture();
+    if (!state.capture && state.view === "scan") byId("camera").focus({ preventScroll: true });
+  }
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showNotice("This browser cannot use a webcam here. Open the local page in a browser or upload a photo.", true);
+    return;
+  }
+  cameraStarting = true;
+  showNotice("");
+  renderCapture();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: { ideal: "environment" } },
+    });
+    video.srcObject = stream;
+    renderCapture();
+    await video.play();
+    frameTimer = setInterval(monitorCamera, 180);
+    stream.getVideoTracks()[0].addEventListener("ended", stopCamera, { once: true });
+  } catch {
+    stopCamera();
+    showNotice("Camera unavailable. Check browser permission or upload a completed card.", true);
+  } finally {
+    cameraStarting = false;
+    renderCapture();
+  }
+}
+
+function stopCamera() {
+  clearInterval(frameTimer);
+  stream?.getTracks().forEach((track) => track.stop());
+  stream = null;
+  video.srcObject = null;
+  emptyTray = undefined;
+  previousFrame = undefined;
+  trayOccupied = false;
+  stableFrames = 0;
+  emptyFrames = 0;
+  renderCapture();
+}
+
+function cameraFingerprint() {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  monitorContext.drawImage(video, width * .14, height * .14, width * .72, height * .72, 0, 0, 64, 48);
+  const pixels = monitorContext.getImageData(0, 0, 64, 48).data;
+  const gray = new Uint8Array(64 * 48);
+  for (let index = 0; index < gray.length; index++) {
+    const offset = index * 4;
+    gray[index] = (pixels[offset] * 77 + pixels[offset + 1] * 150 + pixels[offset + 2] * 29) / 256;
+  }
+  return gray;
+}
+
+function changedFraction(first, second, threshold) {
+  let differences = 0;
+  for (let index = 0; index < first.length; index++) {
+    if (Math.abs(first[index] - second[index]) > threshold) differences++;
+  }
+  return differences / first.length;
+}
+
+function monitorCamera() {
+  if (!emptyTray || !video.videoWidth || !byId("auto-capture").checked || state.view !== "scan") return;
+  const frame = cameraFingerprint();
+  const present = changedFraction(frame, emptyTray, 28) > .14;
+  const steady = previousFrame && changedFraction(frame, previousFrame, 13) < .04;
+  previousFrame = frame;
+  stableFrames = present && steady ? stableFrames + 1 : 0;
+  emptyFrames = present ? 0 : emptyFrames + 1;
+  if (trayOccupied && emptyFrames >= 3) {
+    trayOccupied = false;
+    renderCapture();
+  }
+  if (!trayOccupied && stableFrames >= 5 && !state.capture && !state.busy && !state.saving && !state.importing && !state.switching) {
+    trayOccupied = true;
+    stableFrames = 0;
+    captureFrame();
+  }
+}
+
+function calibrate() {
+  if (!video.videoWidth) return;
+  emptyTray = cameraFingerprint();
+  previousFrame = emptyTray;
+  trayOccupied = false;
+  stableFrames = 0;
+  emptyFrames = 0;
+  renderCapture();
+  showNotice("Empty tray set. Insert a card to scan automatically.");
+}
+
+function captureFrame() {
+  if (!video.videoWidth || state.busy || state.capture) return;
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 1800 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  trayOccupied = true;
+  stableFrames = 0;
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      showNotice("Could not capture the webcam frame. Try again.", true);
+      return;
+    }
+    scan(uploadForm(new File([blob], "Webcam capture.jpg", { type: "image/jpeg" })));
+  }, "image/jpeg", .94);
+}
+
+function renderRegions(temporary) {
+  const fields = state.draft?.fields || state.template?.fields || [];
+  const selected = state.selected;
+  const regionNodes = [];
+  for (const [index, field] of fields.entries()) {
+    const rect = temporary && index === selected ? temporary : field.rect;
+    if (!rect) continue;
+    const box = element("span", index === selected ? "region selected" : "region");
+    const [left, top, width, height] = rect.map((value) => `${value * 100}%`);
+    Object.assign(box.style, { left, top, width, height });
+    box.append(element("i", null, index + 1));
+    regionNodes.push(box);
+  }
+  byId("regions").replaceChildren(...regionNodes);
+}
+
+function syncCoordinateInputs() {
+  const rect = state.draft?.fields[state.selected]?.rect;
+  for (const [index, input] of coordinates.entries()) {
+    input.value = rect ? (rect[index] * 100).toFixed(1) : "";
+  }
+  byId("apply-region").disabled = !state.draft?.fields[state.selected];
+}
+
+function selectField(index) {
+  state.selected = index;
+  const cards = byId("mapping-fields").children;
+  for (const [position, card] of [...cards].entries()) {
+    card.classList.toggle("selected", position === index);
+    card.firstElementChild.setAttribute("aria-pressed", String(position === index));
+  }
+  syncCoordinateInputs();
+  renderRegions();
+}
+
+function renderTemplate() {
+  if (!state.template) return;
+  const draft = state.draft;
+  const source = draft || state.template;
+  const select = byId("template-select");
+  select.replaceChildren(...state.templates.map((template) => {
+    const option = element("option", null, template.name);
+    option.value = template.id;
+    return option;
+  }));
+  select.value = state.template.id;
+  if (templateImage.getAttribute("src") !== source.image) templateImage.src = source.image;
+  byId("template-editor").hidden = !draft;
+  byId("template-edit-actions").hidden = !draft;
+  byId("template-ready").hidden = Boolean(draft);
+  select.disabled = Boolean(draft) || state.switching || state.busy || state.saving;
+  byId("edit-template").disabled = Boolean(draft) || state.importing || state.busy || state.saving;
+  byId("import-template").disabled = state.importing || state.busy || state.saving;
+  byId("save-template").disabled = state.importing;
+  byId("coordinates").hidden = !draft;
+  templatePaper.classList.toggle("editor", Boolean(draft));
+  byId("map-description").textContent = draft
+    ? "Select a field, then drag a box over its writing area. For a checkbox, outline the square."
+    : "Import a straight, tightly cropped image or a single-page PDF.";
+  byId("mapping-description").textContent = draft
+    ? "Map only the writing area. Leave the printed labels outside your boxes."
+    : "These labels become the Excel column headers.";
+  if (draft) byId("template-name").value = draft.name;
+
+  const cards = [];
+  for (const [index, field] of source.fields.entries()) {
+    const card = element("div", "mapping-card");
+    const choose = button(String(index + 1), "button mapping-select", () => selectField(index));
+    choose.setAttribute("aria-label", `Select field ${index + 1}: ${field.label}`);
+    card.append(choose);
+    if (draft) {
+      const label = element("input");
+      label.type = "text";
+      label.value = field.label;
+      label.required = true;
+      label.maxLength = 90;
+      label.setAttribute("aria-label", `Field ${index + 1} label`);
+      label.addEventListener("input", () => {
+        field.label = label.value;
+        choose.setAttribute("aria-label", `Select field ${index + 1}: ${field.label}`);
+      });
+      label.addEventListener("focus", () => selectField(index));
+      const type = element("select");
+      type.setAttribute("aria-label", `Field ${index + 1} type`);
+      for (const [key, value] of Object.entries(fieldTypes)) {
+        const option = element("option", null, value);
+        option.value = key;
+        type.append(option);
+      }
+      type.value = field.type;
+      type.addEventListener("change", () => { field.type = type.value; });
+      const remove = button("×", "button button-text remove-field", () => {
+        draft.fields.splice(index, 1);
+        state.selected = Math.min(index, draft.fields.length - 1);
+        renderTemplate();
+      });
+      remove.setAttribute("aria-label", `Remove field ${index + 1}`);
+      card.append(label, type, remove);
+    } else {
+      card.append(element("strong", null, field.label), element("span", "status-tag", fieldTypes[field.type]));
+    }
+    cards.push(card);
+  }
+  byId("mapping-fields").replaceChildren(...cards);
+  selectField(state.selected);
+}
+
+function fitTemplateImage() {
+  if (!templateImage.naturalHeight) return;
+  const ratio = templateImage.naturalWidth / templateImage.naturalHeight;
+  templatePaper.style.setProperty("--paper-width", `min(100%, ${Math.round(580 * ratio)}px)`);
+}
+
+async function importTemplate(file) {
+  if (state.importing || state.busy || state.saving) return;
+  state.importing = true;
+  showNotice("");
+  renderCapture();
+  renderTemplate();
+  try {
+    const preview = await api("/api/template-preview", { method: "POST", body: uploadForm(file) });
+    state.draft = { ...preview, fields: defaultFields.map((field) => ({ ...field })) };
+    state.selected = 0;
+    showView("template");
+    showNotice("Blank template imported. Map its text fields and checkboxes.");
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    state.importing = false;
+    renderTemplate();
+    renderCapture();
+  }
+}
+
+async function saveTemplate(event) {
+  event.preventDefault();
+  const draft = state.draft;
+  if (!draft || state.importing || state.busy) return;
+  const missing = draft.fields.findIndex((field) => !field.rect);
+  if (missing >= 0) {
+    selectField(missing);
+    showNotice(`Draw a region for “${draft.fields[missing].label}”.`, true);
+    return;
+  }
+  state.importing = true;
+  renderCapture();
+  renderTemplate();
+  try {
+    const template = await api("/api/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
+    state.templates.unshift({ id: template.id, name: template.name, fields: template.fields.length });
+    await chooseTemplate(template.id);
+    showView("scan");
+    showNotice("Template saved. Capture or upload a completed card.");
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    state.importing = false;
+    renderTemplate();
+    renderCapture();
+  }
+}
+
+function pointerPosition(event) {
+  const rect = templatePaper.getBoundingClientRect();
+  const inside = (value) => Math.min(1, Math.max(0, value));
+  return [inside((event.clientX - rect.left) / rect.width), inside((event.clientY - rect.top) / rect.height)];
+}
+
+function rectangle(start, end) {
+  return [Math.min(start[0], end[0]), Math.min(start[1], end[1]),
+    Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1])];
+}
+
+function setRegion(rect) {
+  const field = state.draft?.fields[state.selected];
+  if (!field) return;
+  const [x, y, w, h] = rect;
+  if (x < 0 || y < 0 || w < .008 || h < .008 || x + w > 1.000001 || y + h > 1.000001) {
+    showNotice("Draw a larger region fully inside the template.", true);
+    renderRegions();
+    return;
+  }
+  field.rect = rect;
+  showNotice("");
+  syncCoordinateInputs();
+  renderRegions();
+}
+
+for (const trigger of document.querySelectorAll("[data-view]")) {
+  trigger.addEventListener("click", () => showView(trigger.dataset.view));
+}
+byId("camera").addEventListener("click", () => stream ? captureFrame() : startCamera());
+byId("calibrate").addEventListener("click", calibrate);
+byId("stop-camera").addEventListener("click", stopCamera);
+byId("auto-capture").addEventListener("change", () => {
+  stableFrames = 0;
+  emptyFrames = 0;
+  renderCapture();
+});
+window.addEventListener("pagehide", stopCamera);
+byId("upload-card").addEventListener("click", () => byId("card-file").click());
+byId("card-file").addEventListener("change", (event) => {
+  if (event.target.files[0]) scan(uploadForm(event.target.files[0]));
+  event.target.value = "";
+});
+byId("try-sample").addEventListener("click", () => {
+  const data = new FormData();
+  data.set("sample", "yes");
+  scan(data);
+});
+byId("discard").addEventListener("click", () => {
+  state.capture = null;
+  showNotice("");
+  renderCapture();
+  renderReview();
+  byId("camera").focus({ preventScroll: true });
+});
+byId("review-form").addEventListener("submit", saveRecord);
+byId("import-template").addEventListener("click", () => byId("template-file").click());
+byId("template-file").addEventListener("change", (event) => {
+  if (event.target.files[0]) importTemplate(event.target.files[0]);
+  event.target.value = "";
+});
+byId("template-select").addEventListener("change", (event) => chooseTemplate(event.target.value));
+byId("edit-template").addEventListener("click", () => {
+  state.draft = {
+    ...structuredClone(state.template),
+    name: `${state.template.name} copy`,
+  };
+  state.selected = 0;
+  renderTemplate();
+});
+byId("template-name").addEventListener("input", (event) => { state.draft.name = event.target.value; });
+byId("add-field").addEventListener("click", () => {
+  if (state.draft.fields.length >= 30) {
+    showNotice("A template can have up to 30 fields.", true);
+    return;
+  }
+  const label = state.draft.fields.some((field) => field.type === "checkbox") ? "New option" : "Option";
+  state.draft.fields.push({ type: "checkbox", label });
+  state.selected = state.draft.fields.length - 1;
+  renderTemplate();
+  byId("mapping-fields").lastElementChild.querySelector("input").select();
+});
+byId("cancel-template").addEventListener("click", () => {
+  state.draft = null;
+  state.selected = 0;
+  showNotice("");
+  renderTemplate();
+});
+byId("template-form").addEventListener("submit", saveTemplate);
+byId("apply-region").addEventListener("click", () => {
+  setRegion(coordinates.map((input) => Number(input.value) / 100));
+});
+templateImage.addEventListener("load", fitTemplateImage);
+templateImage.addEventListener("dragstart", (event) => event.preventDefault());
+templatePaper.addEventListener("pointerdown", (event) => {
+  if (!state.draft?.fields[state.selected] || event.button !== 0) return;
+  drawing = { id: event.pointerId, start: pointerPosition(event) };
+  templatePaper.setPointerCapture(event.pointerId);
+});
+templatePaper.addEventListener("pointermove", (event) => {
+  if (drawing?.id === event.pointerId) renderRegions(rectangle(drawing.start, pointerPosition(event)));
+});
+templatePaper.addEventListener("pointerup", (event) => {
+  if (drawing?.id !== event.pointerId) return;
+  setRegion(rectangle(drawing.start, pointerPosition(event)));
+  drawing = null;
+});
+templatePaper.addEventListener("pointercancel", () => { drawing = null; renderRegions(); });
+
+async function start() {
+  try {
+    state.templates = await api("/api/templates");
+    const saved = localStorage.getItem("cardscan-template");
+    const selected = state.templates.find((template) => template.id === saved) || state.templates[0];
+    await chooseTemplate(selected.id);
+    fitTemplateImage();
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+}
+
+start();
