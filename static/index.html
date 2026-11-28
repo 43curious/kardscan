@@ -65,6 +65,13 @@
             <button id="try-sample" class="button button-text" type="button">Scan sample</button>
             <input id="card-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" hidden>
           </div>
+          <div class="camera-picker">
+            <label for="camera-device">Webcam</label>
+            <select id="camera-device">
+              <option value="">Default webcam</option>
+            </select>
+            <span id="camera-hint" hidden>Allow camera access to see device names.</span>
+          </div>
           <div id="camera-tools" class="camera-tools" hidden>
             <label class="auto-toggle"><input id="auto-capture" type="checkbox" checked> Auto-capture</label>
             <button class="button button-text" id="calibrate" type="button">Set empty tray</button>

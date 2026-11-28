@@ -103,6 +103,10 @@ h1 { font-size: clamp(2.35rem, 4.1vw, 3.6rem); line-height: 1.05; letter-spacing
 @keyframes spin { to { transform: rotate(360deg); } }
 .capture-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 15px 20px 0; }
 .capture-actions #try-sample { margin-left: auto; }
+.camera-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 20px 0; color: var(--muted); font-size: .875rem; }
+.camera-picker label { color: var(--ink); font-weight: 650; }
+.camera-picker select { width: min(270px, 100%); flex-shrink: 1; }
+.camera-picker span { font-size: .8125rem; }
 .camera-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: 5px 20px 0; }
 .camera-tools .button { min-height: 31px; }
 .auto-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: .875rem; color: var(--muted); }
@@ -197,7 +201,9 @@ dialog img { display: block; width: 100%; max-height: 65vh; object-fit: contain;
   .page-heading p { margin-top: 7px; }
   .panel-heading { padding: 15px 13px 13px; }
   .scan-window { margin-inline: 13px; }
-  .capture-actions, .capture-note, .camera-tools { margin-inline: 13px; }
+  .capture-actions, .capture-note, .camera-picker, .camera-tools { margin-inline: 13px; }
+  .camera-picker select { flex: 1; }
+  .camera-picker span { flex-basis: 100%; }
   .review-fields, .review-actions { padding-inline: 13px; }
   .template-selector { padding: 10px; flex-wrap: wrap; }
   .template-selector select { flex: 1 1 50%; }

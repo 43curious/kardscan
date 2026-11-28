@@ -1,5 +1,7 @@
 const byId = (id) => document.getElementById(id);
 const video = byId("video");
+const cameraPicker = byId("camera-device");
+const cameraPreference = "cardscan-webcam";
 const templatePaper = byId("template-paper");
 const templateImage = byId("template-image");
 const coordinates = [...document.querySelectorAll("[data-coordinate]")];
@@ -19,7 +21,8 @@ const state = {
 };
 let noticeTimer;
 let drawing;
-let cameraStarting = false;
+let cameraOpening;
+let selectedCamera = localStorage.getItem(cameraPreference) || "";
 let stream;
 let frameTimer;
 let emptyTray;
@@ -147,18 +150,19 @@ async function chooseTemplate(id) {
 
 function renderCapture() {
   const capture = state.capture;
-  const pending = state.busy || state.saving || state.importing || state.switching || cameraStarting;
+  const pending = state.busy || state.saving || state.importing || state.switching || Boolean(cameraOpening);
   const demo = state.template?.id === "demo";
   const live = Boolean(stream) && !capture;
   byId("scan-busy").hidden = !state.busy;
   byId("try-sample").hidden = !demo || Boolean(stream);
   byId("camera-tools").hidden = !stream;
+  cameraPicker.disabled = pending || Boolean(capture) || !navigator.mediaDevices?.getUserMedia;
   byId("camera").disabled = pending || Boolean(capture) || !state.template;
   byId("upload-card").disabled = pending || Boolean(capture) || !state.template;
   byId("try-sample").disabled = pending || Boolean(capture);
   byId("calibrate").disabled = pending || Boolean(capture);
   byId("stop-camera").disabled = pending;
-  byId("camera-label").textContent = cameraStarting ? "Starting camera…" : stream ? "Capture card" : "Enable camera";
+  byId("camera-label").textContent = cameraOpening ? "Starting camera…" : stream ? "Capture card" : "Enable camera";
   video.hidden = !live;
   byId("card-display").hidden = live;
   const displayedImage = byId("scan-image");
@@ -172,7 +176,8 @@ function renderCapture() {
   const statusText = capture ? "Template matched" : stream ? "Camera on" : "Camera off";
   status.replaceChildren(element("span", "dot"), document.createTextNode(statusText));
   status.classList.toggle("good", Boolean(stream || capture));
-  byId("capture-subtitle").textContent = capture ? capture.source : "Use the webcam or upload a completed card.";
+  const activeCamera = stream?.getVideoTracks()[0]?.label;
+  byId("capture-subtitle").textContent = capture?.source || activeCamera || "Use the webcam or upload a completed card.";
   let note = "For best results, keep the card flat with all four corners visible.";
   if (stream && byId("auto-capture").checked) {
     if (!emptyTray) note = "Remove the card and select Set empty tray to enable auto-capture.";
@@ -357,38 +362,92 @@ async function saveRecord(event) {
   }
 }
 
+async function refreshCameras() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  let devices;
+  try {
+    devices = await navigator.mediaDevices.enumerateDevices();
+  } catch {
+    return;
+  }
+
+  const cameras = devices.filter((device) => device.kind === "videoinput" && device.deviceId);
+  const options = [new Option("Default webcam", "")];
+  for (const [index, camera] of cameras.entries()) {
+    options.push(new Option(camera.label || `Webcam ${index + 1}`, camera.deviceId));
+  }
+  if (selectedCamera && !cameras.some((camera) => camera.deviceId === selectedCamera)) {
+    const label = cameras.length ? "Saved webcam (unavailable)" : "Saved webcam";
+    options.push(new Option(label, selectedCamera));
+  }
+  cameraPicker.replaceChildren(...options);
+  cameraPicker.value = selectedCamera;
+  const showHint = !stream && !cameras.some((camera) => camera.label);
+  byId("camera-hint").hidden = !showHint;
+  if (showHint) cameraPicker.setAttribute("aria-describedby", "camera-hint");
+  else cameraPicker.removeAttribute("aria-describedby");
+}
+
 async function startCamera() {
+  if (cameraOpening) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     showNotice("This browser cannot use a webcam here. Open the local page in a browser or upload a photo.", true);
     return;
   }
-  cameraStarting = true;
+  stopCamera();
+  const opening = Symbol();
+  cameraOpening = opening;
+  const deviceId = selectedCamera;
   showNotice("");
   renderCapture();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    const activeStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: { ideal: "environment" } },
+      video: {
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: "environment" } }),
+      },
     });
-    video.srcObject = stream;
+    if (cameraOpening !== opening) {
+      activeStream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    stream = activeStream;
+    video.srcObject = activeStream;
+    activeStream.getVideoTracks()[0].addEventListener("ended", () => {
+      if (stream !== activeStream) return;
+      stopCamera();
+      refreshCameras();
+      showNotice("The webcam disconnected. Choose a webcam and enable it again.", true);
+    }, { once: true });
     renderCapture();
     await video.play();
-    frameTimer = setInterval(monitorCamera, 180);
-    stream.getVideoTracks()[0].addEventListener("ended", stopCamera, { once: true });
-  } catch {
+    if (stream === activeStream) frameTimer = setInterval(monitorCamera, 180);
+  } catch (error) {
+    if (cameraOpening !== opening) return;
     stopCamera();
-    showNotice("Camera unavailable. Check browser permission or upload a completed card.", true);
+    const missing = deviceId && ["NotFoundError", "OverconstrainedError"].includes(error.name);
+    const message = missing
+      ? "The selected webcam is unavailable. Choose another webcam."
+      : "Could not open the webcam. Check camera permission and whether another app is using it.";
+    showNotice(message, true);
   } finally {
-    cameraStarting = false;
-    renderCapture();
+    if (cameraOpening === opening) {
+      cameraOpening = undefined;
+      renderCapture();
+    }
+    refreshCameras();
   }
 }
 
 function stopCamera() {
+  cameraOpening = undefined;
   clearInterval(frameTimer);
-  stream?.getTracks().forEach((track) => track.stop());
+  const previousStream = stream;
   stream = null;
   video.srcObject = null;
+  previousStream?.getTracks().forEach((track) => track.stop());
   emptyTray = undefined;
   previousFrame = undefined;
   trayOccupied = false;
@@ -662,6 +721,13 @@ for (const trigger of document.querySelectorAll("[data-view]")) {
   trigger.addEventListener("click", () => showView(trigger.dataset.view));
 }
 byId("camera").addEventListener("click", () => stream ? captureFrame() : startCamera());
+cameraPicker.addEventListener("change", () => {
+  selectedCamera = cameraPicker.value;
+  localStorage.setItem(cameraPreference, selectedCamera);
+  if (stream) startCamera();
+});
+navigator.mediaDevices?.addEventListener("devicechange", refreshCameras);
+window.addEventListener("focus", refreshCameras);
 byId("calibrate").addEventListener("click", calibrate);
 byId("stop-camera").addEventListener("click", stopCamera);
 byId("auto-capture").addEventListener("change", () => {
@@ -754,3 +820,4 @@ async function start() {
 }
 
 start();
+refreshCameras();

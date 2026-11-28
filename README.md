@@ -20,7 +20,8 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) in your browser. Select **Sc
 
 ## Scan and save
 
-- Select **Enable camera** and grant browser camera access. For hands-free capture, use a dark, evenly lit tray and select **Set empty tray** with the tray clear. The app scans when a card settles and rearms after it sees the empty tray again. **Capture card** also works as a manual trigger.
+- Select **Enable camera** and grant browser camera access. Use the **Webcam** menu to choose a device. The choice is saved in this browser, and changing devices switches the live feed immediately.
+- For hands-free capture, use a dark, evenly lit tray and select **Set empty tray** with the tray clear. Do this again after switching webcams. The app scans when a card settles and rearms after it sees the empty tray again. **Capture card** also works as a manual trigger.
 - **Upload card** accepts the same formats as template import. Keep all four corners visible. A capture that fails the template comparison goes back to the capture screen for another attempt.
 - Compare the extracted data with the source crops, resolve any uncertain checkboxes, and select **Save to Excel**. Pressing Enter in a text field also saves. If the local model is unavailable, you can transcribe the visible crops manually.
 - **Records** shows the latest confirmed rows for the current template. **Export Excel** downloads the whole workbook. The app keeps saved templates, model files, and workbooks in the ignored `.cardscan/` directory. Completed-card images are held in memory during review.
