@@ -2,13 +2,21 @@ const byId = (id) => document.getElementById(id);
 const video = byId("video");
 const cameraPicker = byId("camera-device");
 const templateCamera = byId("template-camera");
+const templateCameraFrame = byId("template-camera-frame");
 const templateVideo = byId("template-video");
 const templateCameraPicker = byId("template-camera-device");
 const templateZoom = byId("template-zoom");
 const templateCapture = byId("capture-template");
+const templateRotateLeft = byId("rotate-template-left");
+const templateRotateRight = byId("rotate-template-right");
 const cameraPreference = "cardscan-webcam";
+const templateStage = byId("template-stage");
 const templatePaper = byId("template-paper");
 const templateImage = byId("template-image");
+const templateImageZoom = byId("template-image-zoom");
+const templatePan = byId("pan-template-image");
+const moveTemplateFieldUp = byId("move-template-field-up");
+const moveTemplateFieldDown = byId("move-template-field-down");
 const coordinates = [...document.querySelectorAll("[data-coordinate]")];
 const fieldTypes = {
   name: "Name", email: "Email", phone: "Phone", text: "Text", checkbox: "Checkbox",
@@ -26,11 +34,13 @@ const state = {
 };
 let noticeTimer;
 let drawing;
+let panDrag;
 let cameraOpening;
 let selectedCamera = localStorage.getItem(cameraPreference) || "";
 let stream;
 let scanStreamBeforeTemplate;
 let templatePhoto;
+let templateRotation = 0;
 let frameTimer;
 let emptyTray;
 let previousFrame;
@@ -538,16 +548,22 @@ function calibrate() {
   showNotice("Empty tray set. Insert a card to scan automatically.");
 }
 
-function cameraFrame(preview, zoom = 1) {
+function cameraFrame(preview, zoom = 1, rotation = 0) {
   const canvas = document.createElement("canvas");
   const width = preview.videoWidth / zoom;
   const height = preview.videoHeight / zoom;
   const scale = Math.min(1, 1800 / Math.max(width, height));
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  canvas.getContext("2d").drawImage(
+  const outputWidth = Math.round(width * scale);
+  const outputHeight = Math.round(height * scale);
+  const sideways = rotation % 180 !== 0;
+  canvas.width = sideways ? outputHeight : outputWidth;
+  canvas.height = sideways ? outputWidth : outputHeight;
+  const context = canvas.getContext("2d");
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate(rotation * Math.PI / 180);
+  context.drawImage(
     preview, (preview.videoWidth - width) / 2, (preview.videoHeight - height) / 2,
-    width, height, 0, 0, canvas.width, canvas.height,
+    width, height, -outputWidth / 2, -outputHeight / 2, outputWidth, outputHeight,
   );
   return canvas;
 }
@@ -568,9 +584,14 @@ function captureFrame() {
 
 function setTemplateZoom() {
   const zoom = templateZoom.value;
-  templateVideo.style.transform = `scale(${zoom})`;
+  templateVideo.style.setProperty("--camera-zoom", zoom);
   byId("template-zoom-value").textContent = `${zoom}×`;
   templateZoom.setAttribute("aria-valuetext", `${zoom} times`);
+}
+
+function rotateTemplatePreview(degrees) {
+  templateRotation = (templateRotation + degrees + 360) % 360;
+  renderTemplateCamera();
 }
 
 function renderTemplateCamera() {
@@ -581,9 +602,15 @@ function renderTemplateCamera() {
   templateCameraPicker.disabled = pending || !navigator.mediaDevices?.getUserMedia;
   templateCapture.disabled = !ready || pending;
   templateZoom.disabled = !ready || pending;
+  templateRotateLeft.disabled = !ready || pending;
+  templateRotateRight.disabled = !ready || pending;
+  const sideways = templateRotation % 180 !== 0;
+  templateCameraFrame.classList.toggle("sideways", sideways);
+  templateVideo.style.setProperty("--camera-rotation", `${templateRotation}deg`);
   if (ready) {
     const { videoWidth, videoHeight } = templateVideo;
-    byId("template-camera-frame").style.setProperty("--camera-aspect", videoWidth / videoHeight);
+    const aspect = sideways ? videoHeight / videoWidth : videoWidth / videoHeight;
+    templateCameraFrame.style.setProperty("--camera-aspect", aspect);
     // Template imports need at least 100 pixels on the shorter side.
     templateZoom.max = Math.max(1, Math.min(3, Math.floor(Math.min(videoWidth, videoHeight) / 10) / 10));
     setTemplateZoom();
@@ -593,6 +620,7 @@ function renderTemplateCamera() {
 async function openTemplateCamera() {
   if (byId("open-template-camera").disabled || templateCamera.open) return;
   scanStreamBeforeTemplate = stream;
+  templateRotation = 0;
   templateZoom.value = "1";
   setTemplateZoom();
   byId("template-camera-status").textContent = "";
@@ -619,7 +647,7 @@ function closeTemplateCamera() {
 
 function captureTemplateFrame() {
   if (templateCapture.disabled) return;
-  const canvas = cameraFrame(templateVideo, Number(templateZoom.value));
+  const canvas = cameraFrame(templateVideo, Number(templateZoom.value), templateRotation);
   const photo = Symbol();
   templatePhoto = photo;
   renderTemplateCamera();
@@ -668,8 +696,21 @@ function selectField(index) {
     card.classList.toggle("selected", position === index);
     card.firstElementChild.setAttribute("aria-pressed", String(position === index));
   }
+  const fields = state.draft?.fields;
+  moveTemplateFieldUp.disabled = state.importing || !fields?.[index] || index === 0;
+  moveTemplateFieldDown.disabled = state.importing || !fields?.[index] || index === fields.length - 1;
   syncCoordinateInputs();
   renderRegions();
+}
+
+function moveTemplateField(offset) {
+  const fields = state.draft?.fields;
+  const nextIndex = state.selected + offset;
+  if (!fields?.[state.selected] || !fields[nextIndex] || state.importing) return;
+  const [field] = fields.splice(state.selected, 1);
+  fields.splice(nextIndex, 0, field);
+  state.selected = nextIndex;
+  renderTemplate();
 }
 
 function renderTemplate() {
@@ -683,7 +724,11 @@ function renderTemplate() {
     return option;
   }));
   select.value = state.template.id;
-  if (templateImage.getAttribute("src") !== source.image) templateImage.src = source.image;
+  if (templateImage.getAttribute("src") !== source.image) {
+    templateImage.src = source.image;
+    templateImageZoom.value = "1";
+    setTemplateImageZoom();
+  }
   byId("template-editor").hidden = !draft;
   byId("template-edit-actions").hidden = !draft;
   byId("template-ready").hidden = Boolean(draft);
@@ -747,7 +792,39 @@ function renderTemplate() {
 function fitTemplateImage() {
   if (!templateImage.naturalHeight) return;
   const ratio = templateImage.naturalWidth / templateImage.naturalHeight;
-  templatePaper.style.setProperty("--paper-width", `min(100%, ${Math.round(580 * ratio)}px)`);
+  templatePaper.style.setProperty("--paper-aspect", ratio);
+}
+
+function setTemplatePan(active) {
+  templatePan.setAttribute("aria-pressed", String(active));
+  templateStage.classList.toggle("panning", active);
+}
+
+function setTemplateImageZoom() {
+  const zoom = Number(templateImageZoom.value);
+  const prevPaper = templatePaper.getBoundingClientRect();
+  const viewport = templateStage.getBoundingClientRect();
+  templatePaper.style.setProperty("--paper-zoom", zoom);
+  const percent = Math.round(zoom * 100);
+  byId("template-image-zoom-value").textContent = `${percent}%`;
+  templateImageZoom.setAttribute("aria-valuetext", `${percent} percent`);
+  templatePan.disabled = zoom === 1;
+  if (zoom === 1) {
+    setTemplatePan(false);
+    templateStage.scrollTo(0, 0);
+    return;
+  }
+  if (!prevPaper.width || !prevPaper.height) return;
+  // Keep the center of the visible image in view as the zoom changes.
+  const centerX = (Math.max(prevPaper.left, viewport.left) + Math.min(prevPaper.right, viewport.right)) / 2;
+  const centerY = (Math.max(prevPaper.top, viewport.top) + Math.min(prevPaper.bottom, viewport.bottom)) / 2;
+  const x = (centerX - prevPaper.left) / prevPaper.width;
+  const y = (centerY - prevPaper.top) / prevPaper.height;
+  const paper = templatePaper.getBoundingClientRect();
+  templateStage.scrollBy(
+    paper.left + x * paper.width - (viewport.left + viewport.width / 2),
+    paper.top + y * paper.height - (viewport.top + viewport.height / 2),
+  );
 }
 
 async function importTemplate(file, success = "Blank template imported. Map its text fields and checkboxes.") {
@@ -870,6 +947,8 @@ templateCamera.addEventListener("cancel", (event) => {
   closeTemplateCamera();
 });
 templateZoom.addEventListener("input", setTemplateZoom);
+templateRotateLeft.addEventListener("click", () => rotateTemplatePreview(-90));
+templateRotateRight.addEventListener("click", () => rotateTemplatePreview(90));
 templateVideo.addEventListener("loadeddata", renderTemplateCamera);
 templateVideo.addEventListener("resize", renderTemplateCamera);
 templateCapture.addEventListener("click", captureTemplateFrame);
@@ -888,6 +967,8 @@ byId("edit-template").addEventListener("click", () => {
   renderTemplate();
 });
 byId("template-name").addEventListener("input", (event) => { state.draft.name = event.target.value; });
+moveTemplateFieldUp.addEventListener("click", () => moveTemplateField(-1));
+moveTemplateFieldDown.addEventListener("click", () => moveTemplateField(1));
 byId("add-field").addEventListener("click", () => {
   if (state.draft.fields.length >= 30) {
     showNotice("A template can have up to 30 fields.", true);
@@ -911,20 +992,42 @@ byId("apply-region").addEventListener("click", () => {
 });
 templateImage.addEventListener("load", fitTemplateImage);
 templateImage.addEventListener("dragstart", (event) => event.preventDefault());
+templateImageZoom.addEventListener("input", setTemplateImageZoom);
+templatePan.addEventListener("click", () => setTemplatePan(templatePan.getAttribute("aria-pressed") !== "true"));
 templatePaper.addEventListener("pointerdown", (event) => {
-  if (!state.draft?.fields[state.selected] || event.button !== 0) return;
+  if (event.button !== 0 || !event.isPrimary) return;
+  if (templateStage.classList.contains("panning")) {
+    panDrag = {
+      id: event.pointerId, x: event.clientX, y: event.clientY,
+      left: templateStage.scrollLeft, top: templateStage.scrollTop,
+    };
+    templatePaper.setPointerCapture(event.pointerId);
+    return;
+  }
+  if (!state.draft?.fields[state.selected]) return;
   drawing = { id: event.pointerId, start: pointerPosition(event) };
   templatePaper.setPointerCapture(event.pointerId);
 });
 templatePaper.addEventListener("pointermove", (event) => {
+  if (panDrag?.id === event.pointerId) {
+    templateStage.scrollTo(panDrag.left + panDrag.x - event.clientX, panDrag.top + panDrag.y - event.clientY);
+    return;
+  }
   if (drawing?.id === event.pointerId) renderRegions(rectangle(drawing.start, pointerPosition(event)));
 });
 templatePaper.addEventListener("pointerup", (event) => {
+  if (panDrag?.id === event.pointerId) panDrag = null;
   if (drawing?.id !== event.pointerId) return;
   setRegion(rectangle(drawing.start, pointerPosition(event)));
   drawing = null;
 });
-templatePaper.addEventListener("pointercancel", () => { drawing = null; renderRegions(); });
+templatePaper.addEventListener("lostpointercapture", (event) => {
+  if (panDrag?.id === event.pointerId) panDrag = null;
+  if (drawing?.id === event.pointerId) {
+    drawing = null;
+    renderRegions();
+  }
+});
 
 async function start() {
   try {

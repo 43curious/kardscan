@@ -124,6 +124,10 @@
           <input id="template-zoom" type="range" min="1" max="3" step="0.1" value="1" disabled>
           <span id="template-zoom-value" aria-hidden="true">1×</span>
         </div>
+        <div class="template-camera-rotation">
+          <button id="rotate-template-left" class="button button-outline" type="button" disabled>Rotate left</button>
+          <button id="rotate-template-right" class="button button-outline" type="button" disabled>Rotate right</button>
+        </div>
         <p id="template-camera-status" role="status"></p>
         <div class="template-camera-actions">
           <button id="close-template-camera" class="button button-outline" type="button">Cancel</button>
@@ -140,7 +144,13 @@
       <div class="template-grid">
         <section class="panel template-document" aria-labelledby="map-title">
           <header class="panel-heading"><div><h2 id="map-title">Blank document</h2><p id="map-description">Import a straight, tightly cropped image or a single-page PDF.</p></div></header>
-          <div id="template-stage" class="template-stage">
+          <div class="template-image-tools">
+            <label for="template-image-zoom">Image zoom</label>
+            <input id="template-image-zoom" type="range" min="1" max="4" step="0.25" value="1" aria-valuetext="100 percent">
+            <span id="template-image-zoom-value" aria-hidden="true">100%</span>
+            <button id="pan-template-image" class="button button-outline" type="button" aria-pressed="false" disabled>Pan</button>
+          </div>
+          <div id="template-stage" class="template-stage" role="region" aria-label="Template preview" tabindex="0">
             <div id="template-paper" class="template-paper">
               <img id="template-image" src="/samples/blank.png" alt="Blank reference card">
               <div id="regions" aria-hidden="true"></div>
@@ -153,6 +163,10 @@
             <div id="template-editor" hidden>
               <label class="template-label" for="template-name">Template name</label>
               <input id="template-name" type="text" maxlength="100" required>
+              <div class="template-field-order">
+                <button id="move-template-field-up" class="button button-outline" type="button" aria-label="Move selected field up" disabled>Move up</button>
+                <button id="move-template-field-down" class="button button-outline" type="button" aria-label="Move selected field down" disabled>Move down</button>
+              </div>
             </div>
             <div id="mapping-fields" class="mapping-fields"></div>
             <details id="coordinates" hidden>
