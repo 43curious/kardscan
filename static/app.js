@@ -1,6 +1,11 @@
 const byId = (id) => document.getElementById(id);
 const video = byId("video");
 const cameraPicker = byId("camera-device");
+const templateCamera = byId("template-camera");
+const templateVideo = byId("template-video");
+const templateCameraPicker = byId("template-camera-device");
+const templateZoom = byId("template-zoom");
+const templateCapture = byId("capture-template");
 const cameraPreference = "cardscan-webcam";
 const templatePaper = byId("template-paper");
 const templateImage = byId("template-image");
@@ -24,6 +29,8 @@ let drawing;
 let cameraOpening;
 let selectedCamera = localStorage.getItem(cameraPreference) || "";
 let stream;
+let scanStreamBeforeTemplate;
+let templatePhoto;
 let frameTimer;
 let emptyTray;
 let previousFrame;
@@ -162,6 +169,7 @@ function renderCapture() {
   byId("try-sample").disabled = pending || Boolean(capture);
   byId("calibrate").disabled = pending || Boolean(capture);
   byId("stop-camera").disabled = pending;
+  byId("open-template-camera").disabled = pending || !state.template;
   byId("camera-label").textContent = cameraOpening ? "Starting camera…" : stream ? "Capture card" : "Enable camera";
   video.hidden = !live;
   byId("card-display").hidden = live;
@@ -185,6 +193,7 @@ function renderCapture() {
     else note = "Auto-capture is armed. Insert a card and hold it still.";
   }
   byId("capture-note").textContent = note;
+  renderTemplateCamera();
 }
 
 function zoomCrop(label, crop) {
@@ -380,18 +389,35 @@ async function refreshCameras() {
     const label = cameras.length ? "Saved webcam (unavailable)" : "Saved webcam";
     options.push(new Option(label, selectedCamera));
   }
-  cameraPicker.replaceChildren(...options);
-  cameraPicker.value = selectedCamera;
+  for (const picker of [cameraPicker, templateCameraPicker]) {
+    picker.replaceChildren(...options.map((option) => option.cloneNode(true)));
+    picker.value = selectedCamera;
+  }
   const showHint = !stream && !cameras.some((camera) => camera.label);
   byId("camera-hint").hidden = !showHint;
   if (showHint) cameraPicker.setAttribute("aria-describedby", "camera-hint");
   else cameraPicker.removeAttribute("aria-describedby");
 }
 
-async function startCamera() {
+function selectCamera(event) {
+  selectedCamera = event.target.value;
+  localStorage.setItem(cameraPreference, selectedCamera);
+  cameraPicker.value = selectedCamera;
+  templateCameraPicker.value = selectedCamera;
+  if (templateCamera.open) startCamera(templateVideo);
+  else if (stream) startCamera();
+}
+
+function showCameraError(message) {
+  if (templateCamera.open) byId("template-camera-status").textContent = message;
+  else showNotice(message, true);
+}
+
+async function startCamera(preview = video) {
   if (cameraOpening) return;
   if (!navigator.mediaDevices?.getUserMedia) {
-    showNotice("This browser cannot use a webcam here. Open the local page in a browser or upload a photo.", true);
+    showCameraError("This browser cannot use a webcam here. Open the local page in a browser or upload a photo.");
+    renderTemplateCamera();
     return;
   }
   stopCamera();
@@ -399,6 +425,7 @@ async function startCamera() {
   cameraOpening = opening;
   const deviceId = selectedCamera;
   showNotice("");
+  if (templateCamera.open) byId("template-camera-status").textContent = "Starting camera…";
   renderCapture();
   try {
     const activeStream = await navigator.mediaDevices.getUserMedia({
@@ -414,16 +441,19 @@ async function startCamera() {
       return;
     }
     stream = activeStream;
-    video.srcObject = activeStream;
+    preview.srcObject = activeStream;
     activeStream.getVideoTracks()[0].addEventListener("ended", () => {
       if (stream !== activeStream) return;
       stopCamera();
       refreshCameras();
-      showNotice("The webcam disconnected. Choose a webcam and enable it again.", true);
+      showCameraError("The webcam disconnected. Choose a webcam and try again.");
     }, { once: true });
     renderCapture();
-    await video.play();
-    if (stream === activeStream) frameTimer = setInterval(monitorCamera, 180);
+    await preview.play();
+    if (stream === activeStream) {
+      if (preview === video) frameTimer = setInterval(monitorCamera, 180);
+      else byId("template-camera-status").textContent = "";
+    }
   } catch (error) {
     if (cameraOpening !== opening) return;
     stopCamera();
@@ -431,7 +461,7 @@ async function startCamera() {
     const message = missing
       ? "The selected webcam is unavailable. Choose another webcam."
       : "Could not open the webcam. Check camera permission and whether another app is using it.";
-    showNotice(message, true);
+    showCameraError(message);
   } finally {
     if (cameraOpening === opening) {
       cameraOpening = undefined;
@@ -447,6 +477,7 @@ function stopCamera() {
   const previousStream = stream;
   stream = null;
   video.srcObject = null;
+  templateVideo.srcObject = null;
   previousStream?.getTracks().forEach((track) => track.stop());
   emptyTray = undefined;
   previousFrame = undefined;
@@ -507,13 +538,23 @@ function calibrate() {
   showNotice("Empty tray set. Insert a card to scan automatically.");
 }
 
+function cameraFrame(preview, zoom = 1) {
+  const canvas = document.createElement("canvas");
+  const width = preview.videoWidth / zoom;
+  const height = preview.videoHeight / zoom;
+  const scale = Math.min(1, 1800 / Math.max(width, height));
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  canvas.getContext("2d").drawImage(
+    preview, (preview.videoWidth - width) / 2, (preview.videoHeight - height) / 2,
+    width, height, 0, 0, canvas.width, canvas.height,
+  );
+  return canvas;
+}
+
 function captureFrame() {
   if (!video.videoWidth || state.busy || state.capture) return;
-  const canvas = document.createElement("canvas");
-  const scale = Math.min(1, 1800 / Math.max(video.videoWidth, video.videoHeight));
-  canvas.width = Math.round(video.videoWidth * scale);
-  canvas.height = Math.round(video.videoHeight * scale);
-  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  const canvas = cameraFrame(video);
   trayOccupied = true;
   stableFrames = 0;
   canvas.toBlob((blob) => {
@@ -522,6 +563,77 @@ function captureFrame() {
       return;
     }
     scan(uploadForm(new File([blob], "Webcam capture.jpg", { type: "image/jpeg" })));
+  }, "image/jpeg", .94);
+}
+
+function setTemplateZoom() {
+  const zoom = templateZoom.value;
+  templateVideo.style.transform = `scale(${zoom})`;
+  byId("template-zoom-value").textContent = `${zoom}×`;
+  templateZoom.setAttribute("aria-valuetext", `${zoom} times`);
+}
+
+function renderTemplateCamera() {
+  if (!templateCamera.open) return;
+  const ready = Boolean(templateVideo.srcObject)
+    && templateVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  const pending = Boolean(cameraOpening || templatePhoto);
+  templateCameraPicker.disabled = pending || !navigator.mediaDevices?.getUserMedia;
+  templateCapture.disabled = !ready || pending;
+  templateZoom.disabled = !ready || pending;
+  if (ready) {
+    const { videoWidth, videoHeight } = templateVideo;
+    byId("template-camera-frame").style.setProperty("--camera-aspect", videoWidth / videoHeight);
+    // Template imports need at least 100 pixels on the shorter side.
+    templateZoom.max = Math.max(1, Math.min(3, Math.floor(Math.min(videoWidth, videoHeight) / 10) / 10));
+    setTemplateZoom();
+  }
+}
+
+async function openTemplateCamera() {
+  if (byId("open-template-camera").disabled || templateCamera.open) return;
+  scanStreamBeforeTemplate = stream;
+  templateZoom.value = "1";
+  setTemplateZoom();
+  byId("template-camera-status").textContent = "";
+  templateCamera.showModal();
+  if (!stream) return startCamera(templateVideo);
+  const activeStream = stream;
+  templateVideo.srcObject = activeStream;
+  renderTemplateCamera();
+  try {
+    await templateVideo.play();
+    renderTemplateCamera();
+  } catch {
+    if (templateVideo.srcObject === activeStream) showCameraError("Could not start the webcam preview. Try another webcam.");
+  }
+}
+
+function closeTemplateCamera() {
+  templatePhoto = undefined;
+  templateCamera.close();
+  templateVideo.srcObject = null;
+  if (!stream || stream !== scanStreamBeforeTemplate) stopCamera();
+  scanStreamBeforeTemplate = undefined;
+}
+
+function captureTemplateFrame() {
+  if (templateCapture.disabled) return;
+  const canvas = cameraFrame(templateVideo, Number(templateZoom.value));
+  const photo = Symbol();
+  templatePhoto = photo;
+  renderTemplateCamera();
+  canvas.toBlob((blob) => {
+    if (templatePhoto !== photo) return;
+    templatePhoto = undefined;
+    if (!blob) {
+      renderTemplateCamera();
+      showCameraError("Could not capture the webcam frame. Try again.");
+      return;
+    }
+    closeTemplateCamera();
+    const file = new File([blob], "Webcam template.jpg", { type: "image/jpeg" });
+    importTemplate(file, "Blank template captured. Map its text fields and checkboxes.");
   }, "image/jpeg", .94);
 }
 
@@ -638,7 +750,7 @@ function fitTemplateImage() {
   templatePaper.style.setProperty("--paper-width", `min(100%, ${Math.round(580 * ratio)}px)`);
 }
 
-async function importTemplate(file) {
+async function importTemplate(file, success = "Blank template imported. Map its text fields and checkboxes.") {
   if (state.importing || state.busy || state.saving) return;
   state.importing = true;
   showNotice("");
@@ -649,7 +761,7 @@ async function importTemplate(file) {
     state.draft = { ...preview, fields: defaultFields.map((field) => ({ ...field })) };
     state.selected = 0;
     showView("template");
-    showNotice("Blank template imported. Map its text fields and checkboxes.");
+    showNotice(success);
   } catch (error) {
     showNotice(error.message, true);
   } finally {
@@ -721,11 +833,8 @@ for (const trigger of document.querySelectorAll("[data-view]")) {
   trigger.addEventListener("click", () => showView(trigger.dataset.view));
 }
 byId("camera").addEventListener("click", () => stream ? captureFrame() : startCamera());
-cameraPicker.addEventListener("change", () => {
-  selectedCamera = cameraPicker.value;
-  localStorage.setItem(cameraPreference, selectedCamera);
-  if (stream) startCamera();
-});
+cameraPicker.addEventListener("change", selectCamera);
+templateCameraPicker.addEventListener("change", selectCamera);
 navigator.mediaDevices?.addEventListener("devicechange", refreshCameras);
 window.addEventListener("focus", refreshCameras);
 byId("calibrate").addEventListener("click", calibrate);
@@ -754,6 +863,16 @@ byId("discard").addEventListener("click", () => {
   byId("camera").focus({ preventScroll: true });
 });
 byId("review-form").addEventListener("submit", saveRecord);
+byId("open-template-camera").addEventListener("click", openTemplateCamera);
+byId("close-template-camera").addEventListener("click", closeTemplateCamera);
+templateCamera.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeTemplateCamera();
+});
+templateZoom.addEventListener("input", setTemplateZoom);
+templateVideo.addEventListener("loadeddata", renderTemplateCamera);
+templateVideo.addEventListener("resize", renderTemplateCamera);
+templateCapture.addEventListener("click", captureTemplateFrame);
 byId("import-template").addEventListener("click", () => byId("template-file").click());
 byId("template-file").addEventListener("change", (event) => {
   if (event.target.files[0]) importTemplate(event.target.files[0]);

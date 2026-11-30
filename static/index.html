@@ -105,9 +105,31 @@
     <section id="template-view" class="view" hidden>
       <div class="page-heading">
         <div><h1>Templates</h1><p>Use a blank card to tell Cardscan where to read each field.</p></div>
-        <button id="import-template" class="button button-primary" type="button"><span class="icon upload" aria-hidden="true"></span> Import blank template</button>
+        <div class="template-source-actions">
+          <button id="open-template-camera" class="button button-outline" type="button" aria-haspopup="dialog" disabled><span class="icon camera-icon" aria-hidden="true"></span> Use webcam</button>
+          <button id="import-template" class="button button-primary" type="button"><span class="icon upload" aria-hidden="true"></span> Import blank template</button>
+        </div>
         <input id="template-file" type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" hidden>
       </div>
+
+      <dialog id="template-camera" aria-labelledby="template-camera-title">
+        <header><h2 id="template-camera-title">Capture a blank card</h2></header>
+        <div id="template-camera-frame">
+          <video id="template-video" playsinline muted aria-label="Live preview of the blank card"></video>
+        </div>
+        <div class="template-camera-controls">
+          <label for="template-camera-device">Webcam</label>
+          <select id="template-camera-device"><option value="">Default webcam</option></select>
+          <label for="template-zoom">Zoom</label>
+          <input id="template-zoom" type="range" min="1" max="3" step="0.1" value="1" disabled>
+          <span id="template-zoom-value" aria-hidden="true">1×</span>
+        </div>
+        <p id="template-camera-status" role="status"></p>
+        <div class="template-camera-actions">
+          <button id="close-template-camera" class="button button-outline" type="button">Cancel</button>
+          <button id="capture-template" class="button button-primary" type="button" disabled>Capture blank card</button>
+        </div>
+      </dialog>
 
       <div class="panel template-selector">
         <label for="template-select">Active template</label>
